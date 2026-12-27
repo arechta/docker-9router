@@ -1,9 +1,9 @@
-.env
+quadlet/9router.env
 data/*
 !data/.gitkeep
 
-# Upstream decolua/9router clone — populate with scripts/sync-repository.sh
-repository/
+# Patched upstream source: filled by scripts/sync-repository.sh
+build/repository/
 
 # Source of retired versions: kept on the host only, rebuildable from the commit in its README
 archive/*/source/

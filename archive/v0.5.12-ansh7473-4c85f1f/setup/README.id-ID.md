@@ -35,7 +35,7 @@ git clone <url-repository>
 cd 9router
 ```
 
-Path instalasi bebas (mis. `/opt/docker/9router`) asalkan compose dijalankan dari root stack.
+Path instalasi bebas (mis. `/opt/deploy/arechta.dev/container/9router`) asalkan compose dijalankan dari root stack.
 
 ### 2. Konfigurasi environment
 

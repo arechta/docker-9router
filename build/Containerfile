@@ -1,0 +1,62 @@
+# 9router from patched upstream source (build/repository, see scripts/sync-repository.sh).
+# Build it with scripts/build-image.sh. The build context is this folder, so data/ and secrets never enter it.
+
+# The digest decides, the tag is only for reading. To renew it: scripts/build-image.sh --digest
+ARG NODE_IMAGE=docker.io/library/node:22.24.0-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+
+FROM ${NODE_IMAGE} AS builder
+ENV NEXT_TELEMETRY_DISABLED=1
+
+# Loaded at runtime by lazyRuntime.js; Next's file tracing leaves them out (upstream issue #5245).
+WORKDIR /opt/lazy-runtime
+COPY locks/lazy-runtime/package.json locks/lazy-runtime/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund \
+        --fetch-retries=5 --fetch-retry-mintimeout=10000 --fetch-retry-maxtimeout=120000 --fetch-timeout=300000
+
+# Upstream ships no lockfile, this one is ours. npm ci stops when it does not fit upstream's package.json.
+# No install scripts: the only one is better-sqlite3's; without its binary 9router uses Node's own SQLite.
+WORKDIR /app
+COPY repository/package.json locks/app/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund \
+        --fetch-retries=5 --fetch-retry-mintimeout=10000 --fetch-retry-maxtimeout=120000 --fetch-timeout=300000
+
+COPY repository/ ./
+COPY fonts/ /opt/fonts/
+# From here on package code runs, so it gets no network. The dashboard font comes from fonts/.
+RUN --network=none NODE_OPTIONS=--max-old-space-size=3072 \
+    NEXT_FONT_GOOGLE_MOCKED_RESPONSES=/opt/fonts/google-fonts.cjs npm run build
+
+FROM ${NODE_IMAGE} AS runner
+WORKDIR /app
+
+LABEL org.opencontainers.image.title="9router"
+LABEL org.opencontainers.image.description="9router built from patched decolua/9router source"
+
+ENV NODE_ENV=production
+ENV NEXT_TELEMETRY_DISABLED=1
+ENV DATA_DIR=/app/data
+ENV HOME=/app/data
+ENV PORT=9090
+
+RUN apk add --no-cache curl bash ffmpeg
+
+COPY --from=builder /app/public ./public
+COPY --from=builder /app/.next/static ./.next/static
+COPY --from=builder /app/.next/standalone ./
+COPY --from=builder /app/custom-server.js ./custom-server.js
+COPY --from=builder /app/open-sse ./open-sse
+COPY --from=builder /app/src/mitm ./src/mitm
+COPY --from=builder /app/node_modules/node-forge ./node_modules/node-forge
+COPY --from=builder /app/node_modules/next ./node_modules/next
+COPY --from=builder /app/node_modules/sql.js ./node_modules/sql.js
+COPY --from=builder /app/node_modules/node-machine-id ./node_modules/node-machine-id
+COPY --from=builder /opt/lazy-runtime/node_modules/. ./node_modules/
+COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
+
+# Mount points: the unit runs with a read-only root.
+RUN mkdir -p /app/data /app/.next/cache
+
+USER 1000:1000
+EXPOSE 9090
+ENTRYPOINT ["entrypoint.sh"]
+CMD ["node", "custom-server.js"]

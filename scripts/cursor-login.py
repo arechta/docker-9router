@@ -10,6 +10,7 @@ Usage: python3 -I cursor-login.py [--env PATH_TO_9ROUTER_ENV]
 
 import argparse
 import base64
+import getpass
 import hashlib
 import http.cookiejar
 import json
@@ -25,7 +26,7 @@ from pathlib import Path
 
 LOGIN_URL = "https://cursor.com/loginDeepControl"
 POLL_URL = "https://api2.cursor.sh/auth/poll"
-DEFAULT_ENV = str(Path(__file__).resolve().parent.parent / ".env")
+DEFAULT_ENV = str(Path(__file__).resolve().parent.parent / "quadlet" / "9router.env")
 WAIT_SECONDS = 15 * 60
 
 
@@ -99,13 +100,14 @@ def expiry(token: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--env", default=DEFAULT_ENV, help="9router .env file")
+    parser.add_argument("--env", default=DEFAULT_ENV, help="9router settings file")
     parser.add_argument("--poll-url", default=POLL_URL, help=argparse.SUPPRESS)
     options = parser.parse_args()
 
     env = read_env(options.env)
-    router = Router(f"http://127.0.0.1:{env.get('NINE_ROUTER_PORT', '20128')}")
-    status, _ = router.call("/api/auth/login", {"password": env.get("INITIAL_PASSWORD", "")})
+    router = Router(f"http://127.0.0.1:{env.get('PORT', '9090')}")
+    password = env.get("INITIAL_PASSWORD") or getpass.getpass("Password dashboard 9router: ")
+    status, _ = router.call("/api/auth/login", {"password": password})
     if status != 200:
         print(f"Login ke dashboard 9router gagal (HTTP {status}).")
         return 1

@@ -43,7 +43,7 @@ Debug one production repro:
 CURSOR_TRACE_RESPONSES=1
 CURSOR_STREAM_DEBUG=1
 # redeploy, run one Cursor Agent request, then inspect:
-ls -lt /opt/docker/9router/data/logs/cursor/
+ls -lt /opt/deploy/arechta.dev/container/9router/data/logs/cursor/
 ```
 
 ## `0008-arechta-cu-streaming-thinking-buffer.patch`

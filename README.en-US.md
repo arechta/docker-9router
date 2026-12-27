@@ -1,149 +1,82 @@
-# 9Router Docker — Setup Guide
+# 9router on rootless Podman: guide
 
-> [← Index](./README.md) · [Bahasa Indonesia](./README.id-ID.md)
+> [Index](./README.md) · [Bahasa Indonesia](./README.id-ID.md)
 
-Docker Compose stack for [9Router](https://github.com/decolua/9router): builds from **patched upstream source** in `./repository` (not npm global), persists state under `./data`, runs as a configurable non-root user.
+The paths and ids below are those of the host this was made for: folder `/opt/deploy/arechta.dev/container/9router`, service user
+`deploy-arechta` (uid 960). For another host, change them in `quadlet/`, `host/` and `scripts/build-image.sh`.
 
-**Dashboard (default):** http://127.0.0.1:20128
-
-## Contents
-- [Prerequisites](#prerequisites)
-- [Deploy](#deploy)
-- [Environment variables](#environment-variables)
-- [Data persistence](#data-persistence)
-- [Scripts](#scripts)
-- [Operations](#operations)
-- [Headroom sidecar](#headroom-sidecar)
-- [Troubleshooting](#troubleshooting)
-- [References](#references)
-
-## Prerequisites
-- Docker Engine + Docker Compose v2
-- User in the `docker` group (or run compose with `sudo`)
-- Container UID/GID — set `DOCKER_UID` and `DOCKER_GID` in `.env` (discover with `id <user>`)
-
-## Deploy
-### 1. Get the stack
-```bash
-git clone <url-repository>
-cd 9router
-```
-Any install path works (e.g. `/opt/docker/9router`) as long as you run compose from the stack root.
-
-### 2. Configure environment
-```bash
-cp .env.example .env
-nano .env
-```
-Set at minimum `JWT_SECRET`, `INITIAL_PASSWORD`, and `DOCKER_UID` / `DOCKER_GID`. See [Environment variables](#environment-variables).
-
-### 3. Initialize data permissions
-```bash
-sudo bash scripts/init-data-permissions.sh
-```
-Re-run after restoring `./data` from backup.
-
-### 4. Sync upstream source + build
+All commands use this helper:
 
 ```bash
-bash scripts/sync-repository.sh   # clone decolua/9router + apply patches/
-docker compose build
-docker compose up -d
-```
-Verify:
-```bash
-docker compose ps
-bash scripts/healthcheck.sh
-docker compose logs -f 9router
+svc() { sudo -u deploy-arechta env -C / XDG_RUNTIME_DIR=/run/user/960 "$@"; }
 ```
 
-### 5. Connect coding tools
-```bash
-export OPENAI_BASE_URL="http://127.0.0.1:20128/v1"
-export OPENAI_API_KEY="<api-key-from-9router-dashboard>"
-```
-For remote hosts, use SSH port forwarding or a reverse proxy — avoid binding `0.0.0.0` without firewall rules.
+## Daily use
 
-## Environment variables
-### Required (production)
-| Variable | Description |
-| --- | --- |
-| `JWT_SECRET` | JWT signing secret — `openssl rand -hex 32` |
-| `INITIAL_PASSWORD` | Dashboard login password |
-
-### Host / Compose
-| Variable | Default | Description |
-| --- | --- | --- |
-| `DOCKER_UID` | `1000` | Container UID — must match `./data` ownership |
-| `DOCKER_GID` | `1000` | Container GID |
-| `NINE_ROUTER_BIND` | `127.0.0.1` | Host bind (`0.0.0.0` = all interfaces) |
-| `NINE_ROUTER_PORT` | `20128` | Host and container port |
-| `NINEROUTER_UPSTREAM_REF` | `v0.6.5` | Git ref for `scripts/sync-repository.sh` |
-| `IMAGE_NAME` | `9router-local` | Local Docker image name |
-| `IMAGE_TAG` | `latest` | Image tag → `${IMAGE_NAME}:${IMAGE_TAG}` |
-
-### 9Router application (optional)
-| Variable | Default | Description |
-| --- | --- | --- |
-| `NINE_ROUTER_HOSTNAME` | `0.0.0.0` | Bind address inside container |
-| `NODE_ENV` | `production` | Runtime mode |
-| `BASE_URL` | *(auto)* | Server-side base URL |
-| `CLOUD_URL` | *(auto)* | Cloud sync URL |
-| `NEXT_PUBLIC_BASE_URL` | *(auto)* | Public dashboard base URL |
-| `NEXT_PUBLIC_CLOUD_URL` | *(auto)* | Public cloud URL |
-| `API_KEY_SECRET` | — | Endpoint-proxy API key secret |
-| `MACHINE_ID_SALT` | — | Endpoint-proxy machine ID salt |
-| `ENABLE_REQUEST_LOGS` | `false` | Verbose request logging |
-| `DEBUG` | `false` | Debug mode |
-| `HEADROOM_URL` | — | Headroom sidecar URL |
-
-Official docs: [installation.md](https://github.com/decolua/9router/blob/master/gitbook/content/en/getting-started/installation.md) · [DOCKER.md](https://github.com/decolua/9router/blob/master/DOCKER.md)
-
-## Data persistence
-Bind mount: `./data` → `/app/data` (`DATA_DIR=/app/data`)
-```text
-data/
-├── db/
-│   ├── data.sqlite       # SQLite database
-│   └── backups/          # automatic backups
-└── ...                   # certs, logs, runtime configs
-```
-`data/` is gitignored; only `data/.gitkeep` is tracked.
-
-## Scripts
-| Script | Command |
-| --- | --- |
-| Sync upstream + patches | `bash scripts/sync-repository.sh` |
-| Init permissions | `sudo bash scripts/init-data-permissions.sh` |
-| Health check | `bash scripts/healthcheck.sh` |
-| Add a platform and API key | `python3 scripts/add-provider.py` |
-| Connect Cursor (browser login) | `python3 scripts/cursor-login.py` |
-| Update | `bash scripts/update.sh` |
-
-## Operations
 | Task | Command |
 | --- | --- |
-| Logs | `docker compose logs -f 9router` |
-| Stop | `docker compose stop` |
-| Start | `docker compose start` |
-| Update upstream/patches | `bash scripts/update.sh` |
-| Change port | Set `NINE_ROUTER_PORT` in `.env`, then `docker compose up -d --force-recreate` |
+| Status | `svc systemctl --user status 9router` |
+| Logs | `journalctl CONTAINER_NAME=9router -f` |
+| Stop, start, restart | `svc systemctl --user stop 9router` (or `start`, `restart`) |
+| Add a platform and its key | `python3 scripts/add-provider.py` |
+| Connect Cursor in the browser | `python3 scripts/cursor-login.py` |
 
-Port mapping: `${NINE_ROUTER_BIND}:${NINE_ROUTER_PORT}:${NINE_ROUTER_PORT}` → container `PORT`.
+9router listens on `127.0.0.1:9090`; a reverse proxy makes it reachable from elsewhere. Callers always need an API key, also on this host.
 
-## Headroom sidecar
-9Router does not bundle Headroom. Run it as a separate container and set `HEADROOM_URL` in `.env`. See [DOCKER.md — Headroom sidecar](https://github.com/decolua/9router/blob/master/DOCKER.md).
+## Settings and secrets
 
-## Troubleshooting
-| Symptom | Fix |
+- Settings: edit `quadlet/9router.env` (explained in `9router.env.example`), then restart. No build is needed, for example when Cursor
+  asks for a newer client version.
+- Secrets are Podman secrets: `9router-jwt-secret`, `9router-initial-password` (dashboard password), `9router-api-key-secret`,
+  `9router-machine-id-salt`. A changed secret counts after a restart.
+
+```bash
+openssl rand -hex 32 | tr -d '\n' | svc podman secret create --replace 9router-jwt-secret -
+svc podman secret inspect --showsecret 9router-initial-password   # shows the password on the screen
+```
+
+Never change `9router-api-key-secret` or `9router-machine-id-salt` on a running installation: existing API keys depend on them.
+
+## Update and rollback
+
+1. In a clone: set the new version and commit in `scripts/sync-repository.sh`, drop patches that upstream has taken over.
+2. `bash scripts/sync-repository.sh && bash scripts/make-locks.sh`, then read the lockfile diff. Packages younger than 14 days are refused.
+3. Bring the commit to the host folder and run `svc bash <folder>/scripts/sync-repository.sh`.
+4. Build under a new tag (the full command is at the top of `scripts/build-image.sh`).
+5. Put the tag in `quadlet/9router.container`, then `svc systemctl --user daemon-reload` and restart.
+
+Rollback: put the old tag back and restart. Keep the current `data/`: logins are renewed all the time, an older copy may have to log in again.
+Never run two copies of the same `data/`.
+
+## How it is closed off
+
+| Wall | Where |
 | --- | --- |
-| Container exits immediately | Check logs; verify `JWT_SECRET` and `INITIAL_PASSWORD` |
-| Permission denied on `./data` | `sudo bash scripts/init-data-permissions.sh` |
-| Port already in use | Change `NINE_ROUTER_PORT` in `.env` |
-| Healthcheck failing | Wait 60s (`start_period`); test `curl http://127.0.0.1:20128/` |
-| Wrong UID/GID | Update `DOCKER_UID` / `DOCKER_GID`, re-run init-data-permissions |
+| The service user does not exist inside the container (own id range) | `UIDMap=`, `/etc/subuid` |
+| No capabilities, read-only root, fewer system calls | `9router.container`, `seccomp.json` |
+| LAN, VPN and host are unreachable, internet stays open | blackhole routes in `9router.network` |
+| The same once more, from outside the container | `host/50-egress.conf` |
+| No install scripts, no network while package code runs in the build | `build/Containerfile` |
 
-## References
-- [9Router GitHub](https://github.com/decolua/9router)
-- [9Router DOCKER.md](https://github.com/decolua/9router/blob/master/DOCKER.md)
-- [otnansirk/9router-docker](https://github.com/otnansirk/9router-docker)
+A provider in the LAN or VPN therefore does not work without changing both network walls. The network is not changed in place:
+stop 9router, `svc podman network rm 9router`, start.
+
+These walls do not protect 9router's own keys from 9router itself. Use keys with a spending limit.
+
+## New host
+
+1. Id range for the user, not used by anyone else: `usermod --add-subuids 1879048192-1880096767 --add-subgids 1879048192-1880096767 <user>`.
+2. Copy `host/50-egress.conf` to `/etc/systemd/system/user@<uid>.service.d/`, `systemctl daemon-reload`, `loginctl enable-linger <user>`.
+3. Clone this repository as root; give `build/repository/` to the user and `data/` (mode 0700) to uid 1879049192.
+4. Create `quadlet/9router.env` and the four secrets, sync the source, build the image.
+5. Link `/etc/containers/systemd/users/<uid>/9router` to `quadlet/`, reload, start.
+
+## Trouble
+
+| Sign | Look at |
+| --- | --- |
+| The unit does not exist after a reload | `svc /usr/lib/podman/quadlet -dryrun -user`: an unknown key drops the whole unit |
+| The start takes minutes | Normal once per new image: Podman rewrites the owner of every file |
+| "Missing mocked response for URL" in the build | A new dashboard font: `node build/fetch-fonts.mjs <url>` |
+| `status=125` or "Failed" for 9router at shutdown | Harmless: Podman cannot take down its network while everything stops; 9router itself has ended with code 0 |
+| `better-sqlite3 unavailable` in the log | Expected: Node's own SQLite is used instead |

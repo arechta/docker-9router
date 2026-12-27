@@ -28,7 +28,7 @@ Docker Compose stack for [9Router](https://github.com/decolua/9router): builds f
 git clone <url-repository>
 cd 9router
 ```
-Any install path works (e.g. `/opt/docker/9router`) as long as you run compose from the stack root.
+Any install path works (e.g. `/opt/deploy/arechta.dev/container/9router`) as long as you run compose from the stack root.
 
 ### 2. Configure environment
 ```bash

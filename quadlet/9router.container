@@ -1,0 +1,72 @@
+[Unit]
+Description=9router AI API gateway
+Documentation=https://github.com/arechta/docker-9router
+# At shutdown the user bus must outlive the container, or podman cannot clean up.
+After=dbus.socket dbus.service
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Container]
+ContainerName=9router
+# Built here by scripts/build-image.sh, never pulled. Update and rollback: change this tag by hand.
+Image=localhost/9router:0.6.5-r1
+Pull=never
+RunInit=true
+StopTimeout=30
+
+# Uid 960 (deploy-arechta) does not exist inside. Container uid 1000 is host uid 1879049192.
+# The next service of this user takes the next slice: 0:65537:65536
+UIDMap=0:1:65536
+GIDMap=0:1:65536
+User=1000
+Group=1000
+DropCapability=all
+NoNewPrivileges=true
+SeccompProfile=/opt/deploy/arechta.dev/container/9router/quadlet/seccomp.json
+PidsLimit=256
+
+# Read-only root; /tmp, /run and /var/tmp become tmpfs by default.
+ReadOnly=true
+Tmpfs=/app/.next/cache:rw,nosuid,nodev,noexec,size=64m,mode=1777,notmpcopyup
+Volume=/opt/deploy/arechta.dev/container/9router/data:/app/data:rw,nosuid,nodev,noexec
+
+Network=9router.network
+PublishPort=127.0.0.1:9090:9090
+# musl counts "timeout" as the total limit; the host's 2 s is too short for new names.
+DNSOption=timeout:10
+DNSOption=attempts:5
+HttpProxy=false
+
+# Settings without secrets; edit 9router.env, then restart the service.
+EnvironmentFile=/opt/deploy/arechta.dev/container/9router/quadlet/9router.env
+Environment=PORT=9090 DATA_DIR=/app/data HOME=/app/data NODE_ENV=production NODE_OPTIONS=--max-old-space-size=512
+Secret=9router-jwt-secret,type=env,target=JWT_SECRET
+Secret=9router-initial-password,type=env,target=INITIAL_PASSWORD
+Secret=9router-api-key-secret,type=env,target=API_KEY_SECRET
+Secret=9router-machine-id-salt,type=env,target=MACHINE_ID_SALT
+
+# The login page reads the settings, so this also proves the database.
+HealthCmd=curl -sfL --max-time 8 -o /dev/null http://127.0.0.1:9090/
+HealthInterval=60s
+HealthTimeout=10s
+HealthRetries=5
+HealthStartPeriod=60s
+
+# Said explicitly: for a system user Podman would pick a log file that goes away with the container.
+LogDriver=journald
+
+[Service]
+# "Started" means "answers". Not Notify=healthy: that message can get lost when the user manager is busy.
+ExecStartPost=/opt/deploy/arechta.dev/container/9router/scripts/wait-ready.sh 9router 9090
+# The dashboard has a shutdown button that ends with code 0; come back like before.
+Restart=always
+RestartSec=10
+# The first start with a new image rewrites the owner of every file.
+TimeoutStartSec=900
+MemoryHigh=640M
+MemoryMax=1G
+MemorySwapMax=0
+CPUQuota=150%
+
+[Install]
+WantedBy=default.target

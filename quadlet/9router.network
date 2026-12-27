@@ -1,0 +1,10 @@
+# Internet and DNS stay open; LAN, Docker networks, VPN and link-local end in a blackhole inside the container.
+# The container cannot change its routes: it has no CAP_NET_ADMIN.
+# Podman does not change an existing network. After an edit: stop 9router, podman network rm 9router, start.
+[Network]
+NetworkName=9router
+Subnet=10.89.50.0/24
+Gateway=10.89.50.1
+PodmanArgs=--route=10.0.0.0/8,blackhole --route=172.16.0.0/12,blackhole --route=192.168.0.0/16,blackhole
+# Tailscale (100.64/10) and link-local; 169.254.1.2 is host.containers.internal
+PodmanArgs=--route=100.64.0.0/10,blackhole --route=169.254.0.0/16,blackhole

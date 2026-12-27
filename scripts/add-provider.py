@@ -162,12 +162,12 @@ def main() -> int:
     parser.add_argument("--test-model", metavar="ID")
     parser.add_argument("--save", action="store_true")
     parser.add_argument("--list", action="store_true")
-    parser.add_argument("--env", type=Path, default=HERE.parent / ".env")
+    parser.add_argument("--env", type=Path, default=HERE.parent / "quadlet" / "9router.env")
     options = parser.parse_args()
 
     presets = json.loads(PRESETS.read_text(encoding="utf-8")) if PRESETS.exists() else {}
     env = read_env(options.env)
-    router = Router(f"http://127.0.0.1:{env.get('NINE_ROUTER_PORT', '20128')}")
+    router = Router(f"http://127.0.0.1:{env.get('PORT', '9090')}")
 
     if options.list:
         login(router, env)

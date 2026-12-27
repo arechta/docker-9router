@@ -24,7 +24,7 @@ patches applies to v0.6.5. The fork was only needed for its MCP gateway (upstrea
 
 ## Rebuild this version
 
-From the folder `/opt/docker/9router/archive/v0.5.12-ansh7473-4c85f1f`:
+From the folder `/opt/deploy/arechta.dev/container/9router/archive/v0.5.12-ansh7473-4c85f1f`:
 
 `source/` exists only on the host, not in git. Elsewhere, check out the commit above from `https://github.com/Ansh7473/9router`.
 
