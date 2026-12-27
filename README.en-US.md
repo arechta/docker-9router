@@ -78,7 +78,7 @@ For remote hosts, use SSH port forwarding or a reverse proxy — avoid binding `
 | `DOCKER_GID` | `1000` | Container GID |
 | `NINE_ROUTER_BIND` | `127.0.0.1` | Host bind (`0.0.0.0` = all interfaces) |
 | `NINE_ROUTER_PORT` | `20128` | Host and container port |
-| `NINEROUTER_UPSTREAM_REF` | `master` | Git ref for `scripts/sync-repository.sh` |
+| `NINEROUTER_UPSTREAM_REF` | `v0.6.5` | Git ref for `scripts/sync-repository.sh` |
 | `IMAGE_NAME` | `9router-local` | Local Docker image name |
 | `IMAGE_TAG` | `latest` | Image tag → `${IMAGE_NAME}:${IMAGE_TAG}` |
 
@@ -116,6 +116,8 @@ data/
 | Sync upstream + patches | `bash scripts/sync-repository.sh` |
 | Init permissions | `sudo bash scripts/init-data-permissions.sh` |
 | Health check | `bash scripts/healthcheck.sh` |
+| Add a platform and API key | `python3 scripts/add-provider.py` |
+| Connect Cursor (browser login) | `python3 scripts/cursor-login.py` |
 | Update | `bash scripts/update.sh` |
 
 ## Operations

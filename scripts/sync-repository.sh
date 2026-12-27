@@ -8,7 +8,9 @@ REPO_DIR="${SCRIPT_DIR}/repository"
 PATCH_DIR="${SCRIPT_DIR}/patches"
 
 UPSTREAM_URL="${NINEROUTER_UPSTREAM_REPO:-https://github.com/decolua/9router.git}"
-UPSTREAM_REF="${NINEROUTER_UPSTREAM_REF:-master}"
+# Pinned release. To move to another one, change BOTH values (or set both variables).
+UPSTREAM_REF="${NINEROUTER_UPSTREAM_REF:-v0.6.5}"
+UPSTREAM_SHA_EXPECTED="${NINEROUTER_UPSTREAM_SHA:-e6214d74f5830fb8f2301cdf449d471031f0e154}"
 
 echo "==> 9Router upstream: ${UPSTREAM_URL} @ ${UPSTREAM_REF}"
 
@@ -25,9 +27,9 @@ if [[ -d "${REPO_DIR}/.git" ]]; then
     clone_fresh
   else
     echo "==> Fetching existing clone"
-    git -C "${REPO_DIR}" fetch origin "${UPSTREAM_REF}" --depth 1
-    git -C "${REPO_DIR}" checkout "${UPSTREAM_REF}"
-    git -C "${REPO_DIR}" reset --hard "origin/${UPSTREAM_REF}"
+    git -C "${REPO_DIR}" fetch --depth 1 origin "${UPSTREAM_REF}"
+    git -C "${REPO_DIR}" reset --hard
+    git -C "${REPO_DIR}" checkout --detach FETCH_HEAD
     # Drop untracked files/dirs left by prior patch runs (e.g. cursorModel.js from 0001).
     git -C "${REPO_DIR}" clean -fd
   fi
@@ -35,7 +37,11 @@ else
   clone_fresh
 fi
 
-UPSTREAM_SHA="$(git -C "${REPO_DIR}" rev-parse --short HEAD)"
+UPSTREAM_SHA="$(git -C "${REPO_DIR}" rev-parse HEAD)"
+if [[ "${UPSTREAM_SHA}" != "${UPSTREAM_SHA_EXPECTED}" ]]; then
+  echo "ERROR: ${UPSTREAM_REF} is ${UPSTREAM_SHA}, expected ${UPSTREAM_SHA_EXPECTED}" >&2
+  exit 1
+fi
 echo "==> Baseline: ${UPSTREAM_SHA}"
 
 shopt -s nullglob

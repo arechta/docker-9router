@@ -1,0 +1,169 @@
+diff --git a/open-sse/executors/cursor.js b/open-sse/executors/cursor.js
+index c9ab152e..c86dfac2 100644
+--- a/open-sse/executors/cursor.js
++++ b/open-sse/executors/cursor.js
+@@ -460,6 +460,18 @@ function visibleComposerContentFromThinking(thinking) {
+   return thinking.slice(endIdx + endTag.length).trimStart();
+ }
+ 
++// Cursor can send the plan, a closing tag and the answer in one thinking stream.
++// Text before the tag is thinking, text after it is the answer. An unfinished
++// tag at the end is held back until the next delta decides.
++const THINK_END = "</think>";
++function splitThinking(raw) {
++  const end = raw.indexOf(THINK_END);
++  if (end >= 0) return { thinking: raw.slice(0, end), answer: raw.slice(end + THINK_END.length).trimStart() };
++  let held = Math.min(raw.length, THINK_END.length - 1);
++  while (held > 0 && !THINK_END.startsWith(raw.slice(-held))) held -= 1;
++  return { thinking: held ? raw.slice(0, -held) : raw, answer: "" };
++}
++
+ function decompressPayload(payload, flags) {
+   // Check if payload is JSON error (starts with {"error")
+   if (payload.length > 10 && payload[0] === 0x7b && payload[1] === 0x22) {
+@@ -819,7 +831,7 @@ export class CursorExecutor extends BaseExecutor {
+     };
+   }
+ 
+-  async executeAgent({ model, body, stream, credentials, signal, log, proxyOptions = null }) {
++  async executeAgent({ model, body, stream, credentials, signal, log, proxyOptions = null, clientFormat = null }) {
+     const agentEndpoint = PROVIDER_OAUTH.cursor?.agentEndpoint;
+     if (!agentEndpoint) throw new Error("Cursor AgentService endpoint is not configured");
+ 
+@@ -909,13 +921,17 @@ export class CursorExecutor extends BaseExecutor {
+     let finished = false;
+     let thinkingAcc = "";
+     let emittedVisible = 0;
++    let emittedThinking = 0;
+     let emittedText = false;
++    // Only OpenAI chat clients get the thinking: Anthropic clients would replay it
++    // without the signature their API requires.
++    const forwardThinking = clientFormat === FORMATS.OPENAI;
+ 
+     const flushThinkingFallback = (onEvent) => {
+       if (emittedText || !thinkingAcc) return;
+       const fallback = composerModel
+         ? visibleComposerContentFromThinking(thinkingAcc)
+-        : thinkingAcc.trim();
++        : splitThinking(thinkingAcc).answer || thinkingAcc.replace(THINK_END, "").trim();
+       if (fallback) {
+         emittedText = true;
+         onEvent({ type: "text", value: fallback });
+@@ -979,18 +995,19 @@ export class CursorExecutor extends BaseExecutor {
+                 const thinkingDelta = extractAgentString(decodeMessage(update.get(4)[0].value), 1);
+                 if (thinkingDelta) {
+                   thinkingAcc += thinkingDelta;
+-                  if (composerModel) {
+-                    const visible = visibleComposerContentFromThinking(thinkingAcc);
+-                    if (visible.length > emittedVisible) {
+-                      const deltaContent = visible.slice(emittedVisible);
+-                      emittedVisible = visible.length;
+-                      emittedText = true;
+-                      onEvent({ type: "text", value: deltaContent });
+-                    }
++                  const { thinking, answer } = splitThinking(thinkingAcc);
++                  if (forwardThinking && thinking.length > emittedThinking) {
++                    onEvent({ type: "thinking", value: thinking.slice(emittedThinking) });
++                    emittedThinking = thinking.length;
++                  }
++                  if (answer.length > emittedVisible) {
++                    const deltaContent = answer.slice(emittedVisible);
++                    emittedVisible = answer.length;
++                    emittedText = true;
++                    onEvent({ type: "text", value: deltaContent });
+                   }
+                 }
+               }
+-              // Keep unsigned reasoning upstream-only for Anthropic clients.
+               if (update.has(14)) {
+                 finishTurn();
+               }
+@@ -1082,6 +1099,7 @@ export class CursorExecutor extends BaseExecutor {
+       emittedText = false;
+       thinkingAcc = "";
+       emittedVisible = 0;
++      emittedThinking = 0;
+       protocolError = null;
+       refusedAt = 0;
+       pending = Buffer.alloc(0);
+@@ -1252,7 +1270,7 @@ export class CursorExecutor extends BaseExecutor {
+     };
+   }
+ 
+-  async execute({ model, body, stream, credentials, signal, log, proxyOptions = null }) {
++  async execute({ model, body, stream, credentials, signal, log, proxyOptions = null, clientFormat = null }) {
+     if (isEncryptedCursorSecret(credentials?.accessToken)) {
+       return this.sessionFailure(
+         body,
+@@ -1265,7 +1283,7 @@ export class CursorExecutor extends BaseExecutor {
+     }
+     if (isAgentCapableRequest(body)) {
+       try {
+-        return await this.executeAgent({ model, body, stream, credentials, signal, log, proxyOptions });
++        return await this.executeAgent({ model, body, stream, credentials, signal, log, proxyOptions, clientFormat });
+       } catch (error) {
+         return {
+           response: new Response(JSON.stringify({
+diff --git a/open-sse/handlers/chatCore.js b/open-sse/handlers/chatCore.js
+index 0219b8cb..cf6c1232 100644
+--- a/open-sse/handlers/chatCore.js
++++ b/open-sse/handlers/chatCore.js
+@@ -421,6 +421,7 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
+       model,
+       body: translatedBody,
+       stream,
++      clientFormat: sourceFormat,
+       clientRequestedStreaming,
+       credentials,
+       providerSessionId: sessionSeed,
+diff --git a/tests/unit/cursor-agent-thinking.test.js b/tests/unit/cursor-agent-thinking.test.js
+new file mode 100644
+index 00000000..99f8d440
+--- /dev/null
++++ b/tests/unit/cursor-agent-thinking.test.js
+@@ -0,0 +1,45 @@
++import { describe, expect, it } from "vitest";
++import { CursorExecutor } from "../../open-sse/executors/cursor.js";
++import { encodeField, wrapConnectRPCFrame } from "../../open-sse/utils/cursorProtobuf.js";
++
++const LEN = 2;
++const update = (field, payload) => Buffer.from(wrapConnectRPCFrame(encodeField(1, LEN, Buffer.from(encodeField(field, LEN, payload)))));
++const text = (value) => update(1, Buffer.from(encodeField(1, LEN, value)));
++const think = (value) => update(4, Buffer.from(encodeField(1, LEN, value)));
++const end = () => update(14, new Uint8Array());
++
++async function run(frames, { model = "default-x", clientFormat = "openai" } = {}) {
++  const executor = new CursorExecutor();
++  const queue = [...frames];
++  executor.openAgentHttp2Stream = () => ({
++    responseHeaders: Promise.resolve({ ":status": 200 }), write() {}, end() {}, close() {},
++    read: async () => (queue.length ? { value: queue.shift(), done: false } : { value: undefined, done: true }),
++  });
++  const { response } = await executor.execute({
++    model, clientFormat, stream: true, body: { messages: [{ role: "user", content: "hi" }] },
++    credentials: { accessToken: "test-token", providerSpecificData: { machineId: "a".repeat(64) } },
++  });
++  const deltas = (await response.text()).split("\n").filter((line) => line.startsWith("data: {"))
++    .map((line) => JSON.parse(line.slice(6)).choices?.[0]?.delta || {});
++  const join = (key) => deltas.map((delta) => delta[key] || "").join("");
++  return { content: join("content"), reasoning: join("reasoning_content") };
++}
++
++describe("Cursor AgentService thinking", () => {
++  it("sends thinking as reasoning_content next to the answer", async () => {
++    expect(await run([think("a plan"), text("Answer"), end()])).toEqual({ content: "Answer", reasoning: "a plan" });
++  });
++
++  it.each(["default-x", "grok-composer-2.5", "composer-2.5"])("splits a single thinking stream at the closing tag: %s", async (model) => {
++    expect(await run([think("a plan"), think("</thi"), think("nk>\n\nAns"), think("wer"), end()], { model }))
++      .toEqual({ content: "Answer", reasoning: "a plan" });
++  });
++
++  it("does not lose text that only looks like the start of a tag", async () => {
++    expect(await run([think("1 <"), think(" 2"), text("ok"), end()])).toEqual({ content: "ok", reasoning: "1 < 2" });
++  });
++
++  it.each(["claude", "openai-responses", null])("keeps thinking away from other client formats: %s", async (clientFormat) => {
++    expect(await run([think("a plan"), think("</think>Answer"), end()], { clientFormat })).toEqual({ content: "Answer", reasoning: "" });
++  });
++});

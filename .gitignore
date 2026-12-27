@@ -4,3 +4,6 @@ data/*
 
 # Upstream decolua/9router clone — populate with scripts/sync-repository.sh
 repository/
+
+# Source of retired versions: kept on the host only, rebuildable from the commit in its README
+archive/*/source/

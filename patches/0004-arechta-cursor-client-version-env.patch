@@ -1,0 +1,77 @@
+diff --git a/open-sse/utils/cursorChecksum.js b/open-sse/utils/cursorChecksum.js
+index c78921cb..a15a8d7c 100644
+--- a/open-sse/utils/cursorChecksum.js
++++ b/open-sse/utils/cursorChecksum.js
+@@ -85,6 +85,19 @@ export function generateCursorChecksum(machineId) {
+   return `${encoded}${machineId}`;
+ }
+ 
++// Cursor refuses clients below its minimum version. CURSOR_CLIENT_VERSION and
++// CURSOR_CLIENT_COMMIT name the installed Cursor build (product.json: version,
++// commit). They only count as a valid pair; otherwise the built-in pair is used.
++const DEFAULT_CLIENT_BUILD = { version: "3.12.17", commit: "0fb762053c34788bb7760d5673f8a6d4c8589d50" };
++
++export function cursorClientBuild(env = process.env) {
++  const version = String(env.CURSOR_CLIENT_VERSION || "").trim();
++  const commit = String(env.CURSOR_CLIENT_COMMIT || "").trim();
++  return /^\d+\.\d+\.\d+$/.test(version) && /^[0-9a-f]{40}$/.test(commit)
++    ? { version, commit }
++    : DEFAULT_CLIENT_BUILD;
++}
++
+ /**
+  * Build all Cursor API headers
+  *
+@@ -109,6 +122,7 @@ export function buildCursorHeaders(accessToken, machineId = null, ghostMode = tr
+   const sessionId = generateSessionId(cleanToken);
+   const clientKey = generateHashed64Hex(cleanToken);
+   const checksum = generateCursorChecksum(effectiveMachineId);
++  const client = cursorClientBuild();
+ 
+   // Detect OS
+   let os = "linux";
+@@ -132,8 +146,8 @@ export function buildCursorHeaders(accessToken, machineId = null, ghostMode = tr
+     "x-amzn-trace-id": `Root=${crypto.randomUUID()}`,
+     "x-client-key": clientKey,
+     "x-cursor-checksum": checksum,
+-    "x-cursor-client-version": "3.12.17",
+-    "x-cursor-client-commit": "0fb762053c34788bb7760d5673f8a6d4c8589d50",
++    "x-cursor-client-version": client.version,
++    "x-cursor-client-commit": client.commit,
+     "x-cursor-client-type": "ide",
+     "x-cursor-client-os": os,
+     "x-cursor-client-arch": arch,
+diff --git a/tests/unit/cursor-client-build.test.js b/tests/unit/cursor-client-build.test.js
+new file mode 100644
+index 00000000..8a42347a
+--- /dev/null
++++ b/tests/unit/cursor-client-build.test.js
+@@ -0,0 +1,28 @@
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { buildCursorHeaders, cursorClientBuild } from "../../open-sse/utils/cursorChecksum.js";
++
++const commit = "a".repeat(40);
++const builtIn = { version: "3.12.17", commit: "0fb762053c34788bb7760d5673f8a6d4c8589d50" };
++
++afterEach(() => vi.unstubAllEnvs());
++
++describe("Cursor client build", () => {
++  it("sends the configured version and commit", () => {
++    vi.stubEnv("CURSOR_CLIENT_VERSION", "3.36.4");
++    vi.stubEnv("CURSOR_CLIENT_COMMIT", commit);
++    const headers = buildCursorHeaders("token", "machine");
++    expect(headers["x-cursor-client-version"]).toBe("3.36.4");
++    expect(headers["x-cursor-client-commit"]).toBe(commit);
++  });
++
++  it.each([
++    ["nothing set", {}],
++    ["version only", { CURSOR_CLIENT_VERSION: "3.36.4" }],
++    ["commit only", { CURSOR_CLIENT_COMMIT: commit }],
++    ["bad version", { CURSOR_CLIENT_VERSION: "latest", CURSOR_CLIENT_COMMIT: commit }],
++    ["header injection", { CURSOR_CLIENT_VERSION: "3.36.4\r\nx-a: b", CURSOR_CLIENT_COMMIT: commit }],
++    ["short commit", { CURSOR_CLIENT_VERSION: "3.36.4", CURSOR_CLIENT_COMMIT: "abc123" }],
++  ])("falls back to the built-in pair: %s", (_name, env) => {
++    expect(cursorClientBuild(env)).toEqual(builtIn);
++  });
++});

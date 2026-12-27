@@ -1,0 +1,9 @@
+{
+  "inferway": {
+    "name": "Inferway",
+    "prefix": "ifw",
+    "baseUrl": "https://api.inferway.ai/v1",
+    "type": "openai",
+    "api": "chat"
+  }
+}

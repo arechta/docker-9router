@@ -31,12 +31,15 @@ Dashboard: **http://127.0.0.1:20128** (default port)
 ├── Dockerfile
 ├── docker-compose.yml
 ├── docker-entrypoint.sh
-├── patches/              # local fixes applied to upstream (see patches/README.md)
+├── patches/              # local fixes applied to upstream v0.6.5 (see patches/README.md)
+├── archive/              # retired versions with their patches and setup
 ├── repository/           # decolua/9router clone (gitignored; sync via script)
 ├── .env.example
 ├── .env                  # gitignored — copy from .env.example
 ├── data/                 # persistent volume (SQLite, configs, logs)
 └── scripts/
+    ├── add-provider.py       # add a platform and its API key
+    ├── cursor-login.py       # connect a Cursor account through the browser
     ├── init-data-permissions.sh
     ├── healthcheck.sh
     └── update.sh

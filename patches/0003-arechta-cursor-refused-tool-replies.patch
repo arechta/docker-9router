@@ -1,0 +1,242 @@
+diff --git a/open-sse/executors/cursor.js b/open-sse/executors/cursor.js
+index a6d467e2..a308a662 100644
+--- a/open-sse/executors/cursor.js
++++ b/open-sse/executors/cursor.js
+@@ -244,21 +244,60 @@ const EXEC_RESULT_FIELD = {
+   53: 53, 54: 54,
+ };
+ 
+-// Variants with no ExecClientMessage counterpart. The empty diagnostics success
+-// is the shape already proven to unblock the stream, so reuse it here.
+-const EXEC_EMPTY_SUCCESS_VARIANTS = new Set([14]); // shell_stream_args
++const EXEC_REFUSAL = "Tool not available in this environment. Use the MCP tools provided instead.";
++
++// Results whose field 2 is not a refusal (record_screen would say "saved",
++// subagent_await "still running") or that have no error field at all. A throw
++// tells the server that the request failed without inventing a result.
++const EXEC_THROW_VARIANTS = new Set([21, 27, 30, 31, 37]);
++
++// AgentClientMessage.exec_client_control_message (5): throw (2) or stream_close (1).
++function wrapExecControl(execRequest, control, ...fields) {
++  const { id } = execIds(execRequest);
++  return wrapConnectRPCFrame(agentMessage(5, agentMessage(control, concatBuffers(
++    ...(id ? [encodeField(1, PROTOBUF_VARINT, id)] : []),
++    ...fields,
++  ))));
++}
++
++// throw {id, error, error_code}, followed by the stream_close that ends the request.
++function createExecThrow(execRequest, error, errorCode) {
++  return concatBuffers(
++    wrapExecControl(execRequest, 2, agentString(2, error), agentString(4, errorCode)),
++    wrapExecControl(execRequest, 1),
++  );
++}
++
++// shell_stream_args (14) → shell_stream (14).rejected (5).reason (3), then stream_close.
++function createShellStreamRefusal(execRequest) {
++  const { id, execId } = execIds(execRequest);
++  return concatBuffers(
++    wrapExecClientMessage(id, execId, 14, agentMessage(5, agentString(3, EXEC_REFUSAL))),
++    wrapExecControl(execRequest, 1),
++  );
++}
++
++// After a refusal the server normally goes on within seconds. If it stays
++// silent, end the turn with a clear error instead of waiting for the generic
++// stream stall limit (6 minutes; non-streaming requests have no limit).
++const CURSOR_REFUSAL_TIMEOUT_MS = (() => {
++  const value = Number(process.env.CURSOR_REFUSAL_TIMEOUT_MS);
++  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 60_000;
++})();
++
++// interaction_update keys that prove nothing about progress: heartbeat (13).
++const isProgressUpdate = (update) => [...update.keys()].some((field) => field !== 13);
+ 
+ function rejectExecRequest(execRequest) {
+   const { id, execId } = execIds(execRequest);
+   const variant = [...(execRequest?.keys?.() || [])].find((field) => field !== 1 && field !== 15);
+-  if (EXEC_EMPTY_SUCCESS_VARIANTS.has(variant)) {
+-    return wrapExecClientMessage(id, execId, 9, new Uint8Array());
+-  }
++  if (variant === 14) return createShellStreamRefusal(execRequest);
++  if (EXEC_THROW_VARIANTS.has(variant)) return createExecThrow(execRequest, EXEC_REFUSAL, "tool_unavailable");
+   const resultField = EXEC_RESULT_FIELD[variant];
+   if (!resultField) return null;
+   // Diagnostics has no rejected variant — empty success unblocks the stream.
+   if (variant === 9) return wrapExecClientMessage(id, execId, 9, new Uint8Array());
+-  const rejected = agentMessage(2, agentString(2, "Tool not available in this environment. Use the MCP tools provided instead."));
++  const rejected = agentMessage(2, agentString(2, EXEC_REFUSAL));
+   return wrapExecClientMessage(id, execId, resultField, rejected);
+ }
+ 
+@@ -866,6 +905,20 @@ export class CursorExecutor extends BaseExecutor {
+       }
+     };
+ 
++    // Set while a refused tool request waits for the server to go on.
++    let refusedAt = 0;
++    const readOrSilence = async () => {
++      let timer;
++      const silence = new Promise((resolve) => {
++        timer = setTimeout(() => resolve(null), Math.max(0, refusedAt + CURSOR_REFUSAL_TIMEOUT_MS - Date.now()));
++      });
++      try {
++        return await Promise.race([session.read(), silence]);
++      } finally {
++        clearTimeout(timer);
++      }
++    };
++
+     const consume = async (onEvent) => {
+       const finishTurn = () => {
+         flushThinkingFallback(onEvent);
+@@ -876,7 +929,14 @@ export class CursorExecutor extends BaseExecutor {
+       };
+       try {
+         while (!finished) {
+-          const { done, value } = await session.read();
++          const next = refusedAt ? await readOrSilence() : await session.read();
++          if (!next) {
++            finished = true;
++            log?.warn?.("CURSOR", `no reply ${CURSOR_REFUSAL_TIMEOUT_MS}ms after a refused IDE tool request`);
++            onEvent({ type: "error", value: `Cursor stopped responding for ${Math.round(CURSOR_REFUSAL_TIMEOUT_MS / 1000)}s after an unavailable IDE tool request` });
++            break;
++          }
++          const { done, value } = next;
+           if (done) break;
+           pending = Buffer.concat([pending, Buffer.from(value)]);
+           pending = decodeAgentFrames(pending, (payload) => {
+@@ -888,6 +948,7 @@ export class CursorExecutor extends BaseExecutor {
+             // agent.v1.AgentServerMessage.interaction_update
+             if (serverMessage.has(1)) {
+               const update = decodeMessage(serverMessage.get(1)[0].value);
++              if (isProgressUpdate(update)) refusedAt = 0;
+               if (update.has(1)) {
+                 const textDelta = extractAgentString(decodeMessage(update.get(1)[0].value), 1);
+                 if (textDelta) {
+@@ -964,13 +1025,13 @@ export class CursorExecutor extends BaseExecutor {
+                 if (rejection) {
+                   log?.info?.("CURSOR", `AgentService rejected IDE exec fields=${[...execRequest.keys()].join(",")}`);
+                   session.write(rejection);
++                  refusedAt = Date.now();
+                 } else {
+-                  // A variant we have no result field for. Log it, then answer with
+-                  // the empty success so a protocol addition upstream degrades into
+-                  // "tool unavailable" instead of killing a complete turn.
++                  // A variant we have no result field for: say so, so a protocol
++                  // addition upstream degrades into "tool unavailable".
+                   debugLog(`[CURSOR AGENT] Unsupported exec request fields: ${[...execRequest.keys()].join(",")}`);
+-                  const { id: unknownId, execId: unknownExecId } = execIds(execRequest);
+-                  session.write(wrapExecClientMessage(unknownId, unknownExecId, 9, new Uint8Array()));
++                  session.write(createExecThrow(execRequest, "Unknown exec request", "unknown_exec_variant"));
++                  refusedAt = Date.now();
+                 }
+               }
+             }
+@@ -991,6 +1052,7 @@ export class CursorExecutor extends BaseExecutor {
+       thinkingAcc = "";
+       emittedVisible = 0;
+       protocolError = null;
++      refusedAt = 0;
+       pending = Buffer.alloc(0);
+       await consume(onEvent);
+       return { sawContent: emittedText };
+diff --git a/tests/unit/cursor-agent-refusal.test.js b/tests/unit/cursor-agent-refusal.test.js
+new file mode 100644
+index 00000000..8f1015d6
+--- /dev/null
++++ b/tests/unit/cursor-agent-refusal.test.js
+@@ -0,0 +1,92 @@
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { decodeMessage, encodeField, wrapConnectRPCFrame } from "../../open-sse/utils/cursorProtobuf.js";
++
++const LEN = 2;
++const VARINT = 0;
++const credentials = { accessToken: "test-token", providerSpecificData: { machineId: "a".repeat(64) } };
++const frame = (field, payload) => Buffer.from(wrapConnectRPCFrame(encodeField(field, LEN, payload)));
++const execFrame = (variant) => frame(2, Buffer.concat([
++  Buffer.from(encodeField(1, VARINT, 7)),
++  Buffer.from(encodeField(variant, LEN, new Uint8Array())),
++]));
++const textFrame = (text) => frame(1, Buffer.from(encodeField(1, LEN, Buffer.from(encodeField(1, LEN, text)))));
++const heartbeatFrame = () => frame(1, Buffer.from(encodeField(13, LEN, new Uint8Array())));
++const endFrame = () => frame(1, Buffer.from(encodeField(14, LEN, new Uint8Array())));
++
++async function start({ frames, stream, silent = false, heartbeats = false, timeoutMs = 80 }) {
++  vi.resetModules();
++  vi.stubEnv("CURSOR_REFUSAL_TIMEOUT_MS", String(timeoutMs));
++  const { CursorExecutor } = await import("../../open-sse/executors/cursor.js");
++  const executor = new CursorExecutor();
++  const written = [];
++  const queue = [...frames];
++  executor.openAgentHttp2Stream = () => ({
++    responseHeaders: Promise.resolve({ ":status": 200 }),
++    write: (data) => written.push(Buffer.from(data)),
++    end() {},
++    close() {},
++    async read() {
++      if (queue.length) return { value: queue.shift(), done: false };
++      if (heartbeats) {
++        await new Promise((resolve) => setTimeout(resolve, 10));
++        return { value: heartbeatFrame(), done: false };
++      }
++      if (silent) return new Promise(() => {});
++      return { value: undefined, done: true };
++    },
++  });
++  const { response } = await executor.executeAgent({
++    model: "gpt-5.2", body: { messages: [{ role: "user", content: "hi" }] }, stream, credentials,
++  });
++  return { response, body: await response.text(), written };
++}
++
++const messagesOf = (buffer) => {
++  const out = [];
++  for (let i = 0; i < buffer.length; i += 5 + buffer.readUInt32BE(i + 1)) {
++    out.push(decodeMessage(new Uint8Array(buffer.subarray(i + 5, i + 5 + buffer.readUInt32BE(i + 1)))));
++  }
++  return out;
++};
++const inner = (message, ...path) => path.reduce((m, field) => decodeMessage(m.get(field)[0].value), message);
++const str = (message, field) => Buffer.from(message.get(field)[0].value).toString("utf8");
++
++afterEach(() => vi.unstubAllEnvs());
++
++describe("Cursor AgentService tool refusals", () => {
++  it("refuses shell_stream with its own rejected event and closes the stream", async () => {
++    const { body, written } = await start({ frames: [execFrame(14), textFrame("answer"), endFrame()], stream: true });
++    const [refusal, close] = messagesOf(written[1]);
++    expect(str(inner(refusal, 2, 14, 5), 3)).toContain("not available");
++    expect(Number(inner(close, 5, 1).get(1)[0].value)).toBe(7);
++    expect(body).toContain("answer");
++    expect(body).not.toContain('"error"');
++  });
++
++  it.each([21, 27, 30, 31, 37, 99])("answers variant %i with a throw, not an invented result", async (variant) => {
++    const { body, written } = await start({ frames: [execFrame(variant), textFrame("answer"), endFrame()], stream: true });
++    const [message, close] = messagesOf(written[1]);
++    expect([...message.keys()]).toEqual([5]);
++    expect(Number(inner(close, 5, 1).get(1)[0].value)).toBe(7);
++    expect(Number(inner(message, 5, 2).get(1)[0].value)).toBe(7);
++    expect(str(inner(message, 5, 2), 2).length).toBeGreaterThan(0);
++    expect(body).toContain("answer");
++  });
++
++  it.each([
++    ["silent", { silent: true }],
++    ["heartbeats only", { heartbeats: true }],
++  ])("ends the turn with an error when the server stays quiet: %s", async (_name, quiet) => {
++    for (const stream of [true, false]) {
++      const { response, body } = await start({ frames: [execFrame(99)], stream, ...quiet });
++      expect(body).toContain("stopped responding");
++      if (!stream) expect(response.status).toBe(400);
++    }
++  });
++
++  it("stops the clock once the server goes on", async () => {
++    const { body } = await start({ frames: [execFrame(14), textFrame("answer"), heartbeatFrame(), endFrame()], stream: true, timeoutMs: 1 });
++    expect(body).toContain("answer");
++    expect(body).not.toContain("stopped responding");
++  });
++});

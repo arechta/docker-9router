@@ -1,0 +1,94 @@
+diff --git a/open-sse/executors/cursor.js b/open-sse/executors/cursor.js
+index a308a662..c9ab152e 100644
+--- a/open-sse/executors/cursor.js
++++ b/open-sse/executors/cursor.js
+@@ -277,6 +277,23 @@ function createShellStreamRefusal(execRequest) {
+   );
+ }
+ 
++// AgentServerMessage.interaction_query (7) asks the user for permission, for
++// example to search the web, and the server waits for the answer. Nobody can
++// approve it here, so refuse: AgentClientMessage.interaction_response (6)
++// {id, <same variant>: rejected (2) {reason}}. Only these variants have that shape:
++// web_search, switch_mode, exa_search, exa_fetch, web_fetch.
++const INTERACTION_REFUSABLE = new Set([2, 4, 5, 6, 9]);
++
++function refuseInteraction(query) {
++  const id = Number(query.get(1)?.[0]?.value || 0);
++  const variant = [...query.keys()].find((field) => field !== 1);
++  if (!INTERACTION_REFUSABLE.has(variant)) return null;
++  return wrapConnectRPCFrame(agentMessage(6, concatBuffers(
++    ...(id ? [encodeField(1, PROTOBUF_VARINT, id)] : []),
++    agentMessage(variant, agentMessage(2, agentString(1, "Not available in this environment. Answer without it."))),
++  )));
++}
++
+ // After a refusal the server normally goes on within seconds. If it stays
+ // silent, end the turn with a clear error instead of waiting for the generic
+ // stream stall limit (6 minutes; non-streaming requests have no limit).
+@@ -979,6 +996,20 @@ export class CursorExecutor extends BaseExecutor {
+               }
+             }
+ 
++            // InteractionQuery (field 7): a permission request nobody can approve.
++            if (serverMessage.has(7)) {
++              const query = decodeMessage(serverMessage.get(7)[0].value);
++              const refusal = refuseInteraction(query);
++              log?.info?.("CURSOR", `AgentService permission request ${[...query.keys()].join(",")} ${refusal ? "refused" : "cannot be answered"}`);
++              if (refusal) {
++                session.write(refusal);
++                refusedAt = Date.now();
++              } else {
++                finished = true;
++                onEvent({ type: "error", value: "Cursor asked for a user decision that this gateway cannot give" });
++              }
++            }
++
+             // KvServerMessage (field 4): get/set blob. Ack so the stream proceeds.
+             if (serverMessage.has(4)) {
+               const kv = decodeMessage(serverMessage.get(4)[0].value);
+diff --git a/tests/unit/cursor-agent-refusal.test.js b/tests/unit/cursor-agent-refusal.test.js
+index 8f1015d6..06fec653 100644
+--- a/tests/unit/cursor-agent-refusal.test.js
++++ b/tests/unit/cursor-agent-refusal.test.js
+@@ -9,6 +9,10 @@ const execFrame = (variant) => frame(2, Buffer.concat([
+   Buffer.from(encodeField(1, VARINT, 7)),
+   Buffer.from(encodeField(variant, LEN, new Uint8Array())),
+ ]));
++const queryFrame = (variant) => frame(7, Buffer.concat([
++  Buffer.from(encodeField(1, VARINT, 3)),
++  Buffer.from(encodeField(variant, LEN, new Uint8Array())),
++]));
+ const textFrame = (text) => frame(1, Buffer.from(encodeField(1, LEN, Buffer.from(encodeField(1, LEN, text)))));
+ const heartbeatFrame = () => frame(1, Buffer.from(encodeField(13, LEN, new Uint8Array())));
+ const endFrame = () => frame(1, Buffer.from(encodeField(14, LEN, new Uint8Array())));
+@@ -84,6 +88,29 @@ describe("Cursor AgentService tool refusals", () => {
+     }
+   });
+ 
++  it.each([2, 4, 5, 6, 9])("refuses permission request %i so the turn can go on", async (variant) => {
++    for (const stream of [true, false]) {
++      const { body, written } = await start({ frames: [queryFrame(variant), textFrame("answer"), endFrame()], stream });
++      const response = inner(messagesOf(written[1])[0], 6);
++      expect(Number(response.get(1)[0].value)).toBe(3);
++      expect([...response.keys()]).toEqual([1, variant]);
++      expect(str(inner(response, variant, 2), 1)).toContain("Not available");
++      expect(body).toContain("answer");
++    }
++  });
++
++  it("ends the turn when a permission request has no refusal", async () => {
++    const { body, written } = await start({ frames: [queryFrame(3)], stream: true, silent: true });
++    expect(written).toHaveLength(1);
++    expect(body).toContain("user decision");
++  });
++
++  it("ends the turn when the server stays quiet after a refused permission", async () => {
++    const { response, body } = await start({ frames: [queryFrame(2)], stream: false, heartbeats: true });
++    expect(response.status).toBe(400);
++    expect(body).toContain("stopped responding");
++  });
++
+   it("stops the clock once the server goes on", async () => {
+     const { body } = await start({ frames: [execFrame(14), textFrame("answer"), heartbeatFrame(), endFrame()], stream: true, timeoutMs: 1 });
+     expect(body).toContain("answer");

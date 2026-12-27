@@ -29,6 +29,10 @@ services:
       DEBUG: ${DEBUG:-false}
       HEADROOM_URL: ${HEADROOM_URL:-}
       HOME: /app/data
+    # musl counts "timeout" as the total limit; the host's 2 s is too short for uncached names.
+    dns_opt:
+      - "timeout:10"
+      - "attempts:5"
     volumes:
       - ./data:/app/data
     healthcheck:

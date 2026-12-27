@@ -164,6 +164,8 @@ Folder `data/` di-gitignore; hanya `data/.gitkeep` yang di-track.
 | Stop         | `docker compose stop`                                                          |
 | Start        | `docker compose start`                                                         |
 | Update versi | Set `NINEROUTER_VERSION` di `.env`, lalu `bash scripts/update.sh`              |
+| Tambah platform dan API key | `python3 scripts/add-provider.py` |
+| Hubungkan Cursor (login browser) | `python3 scripts/cursor-login.py` |
 | Ubah port    | Set `NINE_ROUTER_PORT` di `.env`, lalu `docker compose up -d --force-recreate` |
 
 
